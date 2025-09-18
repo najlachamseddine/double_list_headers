@@ -1,18 +1,15 @@
-use api::server::*;
+use double_list_headers::blocks::Blocks;
+use double_list_headers::server::{Block, BlockHeader, BlockList, ConsensusFields, Transaction, TransactionFields};
 use hex::FromHex;
-
-use requests::handlers;
-use requests::routes;
-
-mod requests;
+use std::sync::Arc;
+use std::thread;
+use tokio::runtime::Runtime;
 
 #[tokio::main]
 async fn main() {
+    // bench can be used
+
     let mut list_block = BlockList::new();
-    let block_header0 = BlockHeader {
-        block_height: 0,
-        consensus_fields: ConsensusFields {},
-    };
 
     let transaction0 = Transaction {
         tx_id: <[u8; 32]>::from_hex(
@@ -48,64 +45,80 @@ async fn main() {
     transactions.push(transaction2);
     transactions.push(transaction3);
 
-    let block0 = Block {
-        header: block_header0,
-        transactions: transactions.clone(),
-    };
+    for i in 0..100000 {
+        let block_header = BlockHeader {
+            block_height: i,
+            consensus_fields: ConsensusFields {},
+        };
+        let block = Block {
+            header: block_header,
+            transactions: transactions.clone(),
+        };
+        list_block.insert_at_tail(block);
+    }
 
-    let block_header1 = BlockHeader {
-        block_height: 1,
-        consensus_fields: ConsensusFields {},
-    };
-    let block1 = Block {
-        header: block_header1,
-        transactions: transactions.clone(),
-    };
+    let arclist = Arc::new(list_block);
+    let arclist_cpy = arclist.clone();
 
-    let block_header2 = BlockHeader {
-        block_height: 2,
-        consensus_fields: ConsensusFields {},
-    };
-    let block2 = Block {
-        header: block_header2,
-        transactions: transactions.clone(),
-    };
+    //
+    // Generates blocks in parallel calling build_blocks_parallel
+    //
+    println!("---- Builds blocks in parallel ----");
+    let blocks_parallel = arclist.clone().build_blocks_parallel(0..100000).await;
+    // println!("block parallel {:#?}", blocks_parallel);
+    assert_eq!(
+        blocks_parallel.expect("blocks list in parallel").len(),
+        100000
+    );
+    println!("---- End build blocks in parallel ----");
 
-    let block_header3 = BlockHeader {
-        block_height: 3,
-        consensus_fields: ConsensusFields {},
-    };
-    let block3 = Block {
-        header: block_header3,
-        transactions: transactions.clone(),
-    };
+    //
+    // Generates blocks recursively backward  (for X depends on X -1 )
+    // (Might need to increase the local stack size)
+    //
+    println!("---- Builds blocks backward ----");
+    let blcks: Vec<Block> = vec![];
+    let blocks_backward = arclist.clone().build_blocks_backward(blcks, 0..10000).await;
+    // println!("block parallel backward {:#?}", blocks_backward);
+    assert_eq!(blocks_backward.expect("blocks list backward").len(), 10000);
+    println!("---- End build blocks backward ----");
 
-    let block_header4 = BlockHeader {
-        block_height: 4,
-        consensus_fields: ConsensusFields {},
-    };
-    let block4 = Block {
-        header: block_header4,
-        transactions: transactions.clone(),
-    };
 
-    let block_header5 = BlockHeader {
-        block_height: 5,
-        consensus_fields: ConsensusFields {},
-    };
-    let block5 = Block {
-        header: block_header5,
-        transactions: transactions.clone(),
-    };
+    println!("---- Builds blocks backward (increase stack size) ----");
+    let builder = thread::Builder::new().stack_size(64 * 1024 * 1024);
+    let handler = builder
+        .spawn(move || {
+            let rt = Runtime::new().unwrap();
+            let blcks: Vec<Block> = vec![];
+            rt.block_on(async {
+                let blocks_backward = arclist_cpy.build_blocks_backward(blcks, 0..100000).await;
+                // println!("block parallel backward {:#?}", blocks_backward);
+                assert_eq!(blocks_backward.expect("blocks list backward").len(), 100000);
+                println!("---- End build blocks backward (increase stack size) ----");
+            })
+        })
+        .unwrap();
+    let _ = handler.join().unwrap();
 
-    list_block.insert_at_head(block5);
-    list_block.insert_at_head(block4);
-    list_block.insert_at_head(block3);
-    list_block.insert_at_head(block2);
-    list_block.insert_at_head(block1);
-    list_block.insert_at_head(block0.clone());
-    let routes = routes::routes(list_block);
+    //
+    // Generates blocks recursively forward
+    // (Same as above, might need to increase the local stack size)
+    //
+    println!("---- Builds blocks forward ----");
+    let blcks: Vec<Block> = vec![];
+    let blocks_forward = arclist.clone().build_blocks_forward(blcks, 0..10000).await;
+    // println!("block parallel forward {:#?}", blocks_forward);
+    assert_eq!(blocks_forward.expect("blocks list forward").len(), 10000);
+    println!("---- End build blocks forward ----");
 
-    println!("Server started at http://localhost:8000");
-    warp::serve(routes).run(([127, 0, 0, 1], 8000)).await;
+
+    // #[allow(dead_code)]
+    // let headers = list_block.block_headers(1..6).await;
+    // println!("block headers {:#?}", headers);
+
+    // let valid = validate_block_transactions(block0.clone().transactions);
+    // println!("validate transactions {:#?}", valid);
+
+    // let new_block = list_block.build_block_transactions(block_header3, 3).await;
+    // println!("NEW BLOCK {:#?}", new_block );
 }
